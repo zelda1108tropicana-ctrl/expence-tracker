@@ -84,6 +84,13 @@ input:focus,select:focus{border-color:#E6A8B8;box-shadow:0 0 0 2px rgba(212,83,1
 .exp-btn-edit,.exp-btn-del{width:28px;height:28px;border-radius:6px;border:0.5px solid #e0dfd8;background:#f5f4f0;cursor:pointer;font-size:13px;display:flex;align-items:center;justify-content:center;color:#888;transition:all 0.1s;font-family:inherit}
 .exp-btn-edit:hover{background:#fbeaf0;border-color:#E6A8B8;color:#993356}
 .exp-btn-del:hover{background:#fdf0f0;border-color:#f0a0a0;color:#c0392b}
+.year-hero{background:#fff;border:0.5px solid #e0dfd8;border-radius:12px;padding:1.25rem;margin-bottom:8px}
+.year-total{font-size:34px;font-weight:600;font-variant-numeric:tabular-nums;margin:2px 0 12px}
+.year-split{display:flex;height:10px;border-radius:5px;overflow:hidden;background:#e0dfd8;margin-bottom:8px}
+.year-people{display:flex;justify-content:space-between;gap:8px;font-size:12px;line-height:1.7}
+.yr-row{display:grid;grid-template-columns:52px 1fr auto;align-items:center;gap:8px;font-size:12px;margin-bottom:8px;font-variant-numeric:tabular-nums}
+.yr-track{height:10px;background:#f5f4f0;border-radius:5px;overflow:hidden}
+.yr-fill{height:100%;border-radius:5px}
 .empty-state{text-align:center;padding:2rem;color:#aaa;font-size:13px}
 .modal-bg{position:fixed;inset:0;background:rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;z-index:100}
 .modal-box{background:#fff;border-radius:16px;padding:1.5rem;width:360px;max-width:95vw}
@@ -117,6 +124,7 @@ input:focus,select:focus{border-color:#E6A8B8;box-shadow:0 0 0 2px rgba(212,83,1
     <button class="tab active" onclick="switchTab('add')">支出追加</button>
     <button class="tab" onclick="switchTab('list')">履歴</button>
     <button class="tab" onclick="switchTab('charts')">グラフ</button>
+    <button class="tab" onclick="switchTab('year')">年まとめ</button>
   </div>
 
   <div class="section active" id="tab-add">
@@ -212,6 +220,26 @@ input:focus,select:focus{border-color:#E6A8B8;box-shadow:0 0 0 2px rgba(212,83,1
         <canvas id="barChart"></canvas>
       </div>
     </div>
+    <div class="chart-wrap">
+      <div class="chart-title">いろいろな指標（選択中の月）</div>
+      <div class="stats-grid" id="metricGrid"></div>
+      <select id="metricSelect" onchange="renderMetrics()" style="margin-bottom:12px">
+        <option value="diff">カテゴリ別の前月比</option>
+        <option value="count">カテゴリ別の回数</option>
+        <option value="avg">カテゴリ別の1回あたり平均</option>
+        <option value="payer">支払者別の支払額</option>
+        <option value="week">曜日別の支出</option>
+      </select>
+      <div id="metricList"></div>
+    </div>
+  </div>
+  <div class="section" id="tab-year">
+    <div class="month-nav">
+      <button onclick="changeYear(-1)">‹</button>
+      <span class="month-label" id="yearLabel"></span>
+      <button onclick="changeYear(1)">›</button>
+    </div>
+    <div id="yearContent"></div>
   </div>
 </div>
 
@@ -704,6 +732,7 @@ function unsettleExpense(id) {
 
 function renderCharts() {
  try {
+  renderMetrics();
   const exps = getMonthExpensesAll(currentMonth);
   const sTotal = exps.reduce((s,e) => s + splitShare(e).as, 0);
   const oTotal = exps.reduce((s,e) => s + splitShare(e).ao, 0);
@@ -755,6 +784,128 @@ function renderCharts() {
  }
 }
 
+let currentYear = new Date().getFullYear();
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function changeYear(dir) { currentYear += dir; renderYear(); }
+
+// 年まとめは精算済みの支出も含めて集計する
+function renderYear() {
+  document.getElementById('yearLabel').textContent = `${currentYear}年`;
+  const box = document.getElementById('yearContent');
+  const exps = state.expenses.filter(e => e.date && e.date.startsWith(currentYear + '-'));
+  if (exps.length === 0) {
+    box.innerHTML = '<div class="empty-state">この年の支出はまだありません</div>';
+    return;
+  }
+  const yen = n => '¥' + Math.round(n).toLocaleString();
+  let total = 0, sShare = 0, sPaid = 0;
+  const months = Array(12).fill(0);
+  const cats = {};
+  exps.forEach(e => {
+    total += e.amount;
+    sShare += splitShare(e).as;
+    if (e.payer === ns()) sPaid += e.amount;
+    months[parseInt(e.date.slice(5,7)) - 1] += e.amount;
+    const key = catLabel(e.cat);
+    if (!cats[key]) cats[key] = { sum:0, count:0, color:catColor(e.cat) };
+    cats[key].sum += e.amount;
+    cats[key].count++;
+  });
+  const activeMonths = months.filter(v => v > 0).length;
+  const maxMonth = Math.max(...months);
+  const ranking = Object.entries(cats).sort((a,b) => b[1].sum - a[1].sum);
+  const top = exps.slice().sort((a,b) => b.amount - a.amount).slice(0,5);
+  const sPct = total ? sShare / total * 100 : 0;
+  const row = (label, value, max, color, note) =>
+    `<div class="yr-row"><span>${label}</span><div class="yr-track"><div class="yr-fill" style="width:${max ? value/max*100 : 0}%;background:${color}"></div></div><span>${note}</span></div>`;
+
+  box.innerHTML = `
+    <div class="year-hero">
+      <div class="stat-label">ふたりで使ったお金</div>
+      <div class="year-total">${yen(total)}</div>
+      <div class="year-split"><div style="width:${sPct}%;background:#E6A8B8"></div><div style="flex:1;background:#8AB4D4"></div></div>
+      <div class="year-people">
+        <div class="label-s">${escapeHtml(ns())}<br>負担 ${yen(sShare)}<br>支払 ${yen(sPaid)}</div>
+        <div class="label-o" style="text-align:right">${escapeHtml(no())}<br>負担 ${yen(total - sShare)}<br>支払 ${yen(total - sPaid)}</div>
+      </div>
+    </div>
+    <div class="stats-grid">
+      <div class="stat-card"><div class="stat-label">件数</div><div class="stat-value">${exps.length}件</div></div>
+      <div class="stat-card"><div class="stat-label">月平均（記録した${activeMonths}ヶ月）</div><div class="stat-value">${yen(total / activeMonths)}</div></div>
+      <div class="stat-card"><div class="stat-label">いちばん使った月</div><div class="stat-value">${months.indexOf(maxMonth) + 1}月</div></div>
+      <div class="stat-card"><div class="stat-label">いちばん使ったカテゴリ</div><div class="stat-value">${ranking[0][0]}</div></div>
+    </div>
+    <div class="chart-wrap">
+      <div class="chart-title">月ごとの支出</div>
+      ${months.map((v,i) => row(`${i+1}月`, v, maxMonth, '#D4537E', yen(v))).join('')}
+    </div>
+    <div class="chart-wrap">
+      <div class="chart-title">カテゴリ別ランキング</div>
+      ${ranking.map(([label,c]) => row(label, c.sum, ranking[0][1].sum, c.color, `${yen(c.sum)}（${c.count}件）`)).join('')}
+    </div>
+    <div class="chart-wrap">
+      <div class="chart-title">大きな支出トップ${top.length}</div>
+      ${top.map(e => `<div class="settle-row"><span>${escapeHtml(e.memo || catLabel(e.cat))}<span class="exp-date">　${escapeHtml(e.date)}</span></span><span>${yen(e.amount)}</span></div>`).join('')}
+    </div>`;
+}
+
+function renderMetrics() {
+  const exps = getMonthExpensesAll(currentMonth);
+  const [y,m] = currentMonth.split('-').map(Number);
+  const prevKey = m === 1 ? `${y-1}-12` : `${y}-${String(m-1).padStart(2,'0')}`;
+  const prev = getMonthExpensesAll(prevKey);
+  const sum = a => a.reduce((s,e) => s + e.amount, 0);
+  const yen = n => '¥' + Math.round(n).toLocaleString();
+  const signed = n => (n > 0 ? '+' : n < 0 ? '−' : '±') + yen(Math.abs(n));
+  const total = sum(exps);
+  // 今月は今日まで、過去の月は月の日数で割る
+  const now = new Date();
+  const isThisMonth = y === now.getFullYear() && m === now.getMonth() + 1;
+  const days = isThisMonth ? now.getDate() : new Date(y, m, 0).getDate();
+  const fixed = sum(exps.filter(e => e.cat === 'rent' || e.cat === 'utility'));
+  const card = (label, value) => `<div class="stat-card"><div class="stat-label">${label}</div><div class="stat-value">${value}</div></div>`;
+  document.getElementById('metricGrid').innerHTML =
+    card('前月との差', prev.length ? signed(total - sum(prev)) : '—') +
+    card('1日あたり', yen(total / days)) +
+    card('固定費（家賃・光熱費）', yen(fixed)) +
+    card('それ以外', yen(total - fixed));
+
+  const type = document.getElementById('metricSelect').value;
+  const by = (list, keyOf) => list.reduce((o,e) => { const k = keyOf(e); (o[k] = o[k] || []).push(e); return o; }, {});
+  const cur = by(exps, e => e.cat);
+  let rows = [];
+  if (type === 'diff') {
+    const old = by(prev, e => e.cat);
+    rows = CATS.filter(c => cur[c.id] || old[c.id]).map(c => {
+      const d = sum(cur[c.id]||[]) - sum(old[c.id]||[]);
+      return { label:c.label, value:Math.abs(d), color:d > 0 ? '#D4537E' : '#1D9E75', note:signed(d) };
+    });
+  } else if (type === 'count' || type === 'avg') {
+    rows = CATS.filter(c => cur[c.id]).map(c => {
+      const n = cur[c.id].length;
+      const v = type === 'count' ? n : sum(cur[c.id]) / n;
+      return { label:c.label, value:v, color:c.color, note:type === 'count' ? `${n}回` : yen(v) };
+    });
+  } else if (type === 'payer') {
+    const paidS = sum(exps.filter(e => e.payer === ns()));
+    rows = [[ns(), paidS, '#E6A8B8'], [no(), total - paidS, '#8AB4D4']]
+      .map(([label,value,color]) => ({ label:escapeHtml(label), value, color, note:yen(value) }));
+  } else {
+    rows = ['月','火','水','木','金','土','日'].map((label,i) => {
+      const value = sum(exps.filter(e => (new Date(e.date + 'T00:00:00').getDay() + 6) % 7 === i));
+      return { label, value, color:'#7F77DD', note:yen(value) };
+    });
+  }
+  if (type !== 'week' && type !== 'payer') rows.sort((a,b) => b.value - a.value);
+  const max = Math.max(0, ...rows.map(r => r.value));
+  document.getElementById('metricList').innerHTML = exps.length || (type === 'diff' && prev.length)
+    ? rows.map(r => `<div class="yr-row"><span>${r.label}</span><div class="yr-track"><div class="yr-fill" style="width:${max ? r.value/max*100 : 0}%;background:${r.color}"></div></div><span>${r.note}</span></div>`).join('')
+    : '<div class="empty-state">この月の支出はありません</div>';
+}
+
 function updateMonthLabels() {
   const [y,m] = currentMonth.split('-');
   const lbl = `${y}年${parseInt(m)}月`;
@@ -776,15 +927,17 @@ function renderAll() {
   buildCatPills();
   renderList();
   if (currentTab === 'charts') renderCharts();
+  if (currentTab === 'year') renderYear();
   buildFilters();
 }
 
 function switchTab(id) {
   currentTab = id;
-  document.querySelectorAll('.tab').forEach((t,i) => t.classList.toggle('active', ['add','list','charts'][i] === id));
+  document.querySelectorAll('.tab').forEach((t,i) => t.classList.toggle('active', ['add','list','charts','year'][i] === id));
   document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
   document.getElementById('tab-'+id).classList.add('active');
   if (id === 'charts') renderCharts();
+  if (id === 'year') renderYear();
 }
 
 // グローバルに公開
@@ -794,6 +947,8 @@ window.applyPreset = applyPreset;
 window.addExpense = addExpense;
 window.switchTab = switchTab;
 window.changeMonth = changeMonth;
+window.changeYear = changeYear;
+window.renderMetrics = renderMetrics;
 window.selectAll = selectAll;
 window.deselectAll = deselectAll;
 window.toggleItem = toggleItem;
